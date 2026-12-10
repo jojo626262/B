@@ -115,11 +115,11 @@
     <div id="authOut">
       <div class="hint">Anmelden, damit deine Zitate auf allen Geräten da sind.</div>
       <div class="row">
-        <input id="email" type="email" autocomplete="username" placeholder="E-Mail">
+        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Benutzername">
         <input id="password" type="password" autocomplete="current-password" placeholder="Passwort">
       </div>
       <div class="actions">
-        <button type="button" id="signUp">Konto erstellen</button>
+        <span></span>
         <button type="button" id="signIn" class="primary">Anmelden</button>
       </div>
     </div>
@@ -179,6 +179,7 @@
 const SUPABASE_URL = 'https://aaawxjcolgcdbfpzusvw.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_3DYKrnYL00zlOId85-PcRg_WquVbmbD'; // öffentlich, Schutz kommt von Row Level Security
 const PENDING = 'zitate.pending';
+const LOGIN_DOMAIN = '@zitate.local'; // Supabase verlangt eine Adresse, es wird nie etwas dorthin geschickt
 const KEY = 'zitate.v1';
 const $ = id => document.getElementById(id);
 let quotes = loadLocal();
@@ -282,7 +283,7 @@ function showAuth() {
   $('auth').hidden = !db;
   $('authOut').hidden = !!user;
   $('authIn').hidden = !user;
-  $('who').textContent = user ? 'Angemeldet als ' + user.email : '';
+  $('who').textContent = user ? 'Angemeldet als ' + user.email.replace(LOGIN_DOMAIN, '') : '';
 }
 
 function initSync() {
@@ -302,9 +303,9 @@ function initSync() {
 }
 
 function credentials() {
-  const email = $('email').value.trim(), password = $('password').value;
-  if (!email || !password) { toast('E-Mail und Passwort eingeben'); return null; }
-  return { email, password };
+  const name = $('username').value.trim().toLowerCase(), password = $('password').value;
+  if (!name || !password) { toast('Benutzername und Passwort eingeben'); return null; }
+  return { email: name.includes('@') ? name : name + LOGIN_DOMAIN, password };
 }
 $('signIn').onclick = async () => {
   const c = credentials(); if (!c) return;
@@ -312,13 +313,7 @@ $('signIn').onclick = async () => {
   if (error) toast('Anmeldung fehlgeschlagen: ' + error.message);
   else $('password').value = '';
 };
-$('signUp').onclick = async () => {
-  const c = credentials(); if (!c) return;
-  const { data, error } = await db.auth.signUp({ ...c, options: { emailRedirectTo: location.origin + location.pathname } });
-  if (error) toast('Registrierung fehlgeschlagen: ' + error.message);
-  else if (!data.session) toast('Bitte bestätige den Link in deiner E-Mail');
-};
-['email', 'password'].forEach(i => $(i).addEventListener('keydown', e => { if (e.key === 'Enter') $('signIn').click(); }));
+['username', 'password'].forEach(i => $(i).addEventListener('keydown', e => { if (e.key === 'Enter') $('signIn').click(); }));
 $('signOut').onclick = async () => {
   await sync();
   if (Object.keys(pending.up).length || Object.keys(pending.del).length) { toast('Noch nicht alles gesichert – bitte später abmelden'); return; }
