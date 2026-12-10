@@ -83,10 +83,10 @@
   footer button { border-color: transparent; background: rgba(12,36,86,.5); color: var(--muted); font-size: 13px; }
   .panel { margin-top: 18px; background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1.5px solid var(--edge); border-radius: 18px; padding: 16px; box-shadow: var(--glow); }
   .panel textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; min-height: 180px; margin: 8px 0; }
-  .auth { margin: 0 0 18px; }
-  .auth .actions { margin-top: 10px; }
-  #authIn.actions { margin-top: 0; }
-  #authIn[hidden] { display: none; }
+  .auth { max-width: 340px; margin: 0 auto; display: none; flex-direction: column; gap: 12px; padding: 26px 22px; text-align: center; }
+  .auth button { padding: 10px 18px; }
+  .locked .auth { display: flex; }
+  .locked .wrap > :not(header):not(#auth), .locked .count, .checking .auth { display: none; }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #eaf2ff; color: #0a1f4d; padding: 10px 20px; border-radius: 99px; font-size: 13.5px; font-weight: 700; opacity: 0; transition: opacity .2s; pointer-events: none; box-shadow: 0 0 20px rgba(150,190,255,.5); }
   .toast.show { opacity: 1; }
   .monkey { position: fixed; top: -8px; left: 0; z-index: 60; pointer-events: none; animation: monkeyCross 2.8s linear forwards; }
@@ -104,29 +104,18 @@
   }
 </style>
 </head>
-<body>
+<body class="locked checking">
 <div class="wrap">
   <header>
     <h1>Meine <em>Zitate</em></h1>
     <span class="count"><span id="count"></span> · <span id="sync">lädt …</span></span>
   </header>
 
-  <div id="auth" class="panel auth" hidden>
-    <div id="authOut">
-      <div class="hint">Anmelden, damit deine Zitate auf allen Geräten da sind.</div>
-      <div class="row">
-        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Benutzername">
-        <input id="password" type="password" autocomplete="current-password" placeholder="Passwort">
-      </div>
-      <div class="actions">
-        <span></span>
-        <button type="button" id="signIn" class="primary">Anmelden</button>
-      </div>
-    </div>
-    <div id="authIn" class="actions" hidden>
-      <span class="hint" id="who"></span>
-      <button type="button" id="signOut">Abmelden</button>
-    </div>
+  <div id="auth" class="panel auth">
+    <div class="hint">Melde dich an, um deine Zitate zu sehen.</div>
+    <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Benutzername">
+    <input id="password" type="password" autocomplete="current-password" placeholder="Passwort">
+    <button type="button" id="signIn" class="primary">Anmelden</button>
   </div>
 
   <form id="form" autocomplete="off">
@@ -162,6 +151,7 @@
     <button id="exMd">Als Markdown exportieren</button>
     <button id="exJson">Backup (JSON)</button>
     <button id="imp">Backup einlesen</button>
+    <button id="signOut" hidden>Abmelden</button>
   </footer>
   <div id="panel" class="panel" hidden>
     <div class="hint" id="panelHint"></div>
@@ -280,16 +270,14 @@ async function doSync() {
 }
 
 function showAuth() {
-  $('auth').hidden = !db;
-  $('authOut').hidden = !!user;
-  $('authIn').hidden = !user;
-  $('who').textContent = user ? 'Angemeldet als ' + user.email.replace(LOGIN_DOMAIN, '') : '';
+  document.body.classList.remove('checking');
+  document.body.classList.toggle('locked', !!db && !user);
+  $('signOut').hidden = !user;
 }
 
 function initSync() {
-  if (!db) { setSync('nur auf diesem Gerät', false); return; }
   setSync('nur auf diesem Gerät', false);
-  showAuth();
+  if (!db) { showAuth(); return; } // Bibliothek nicht geladen: lokal weiterarbeiten
   db.auth.onAuthStateChange((event, session) => {
     const before = user && user.id;
     user = session ? session.user : null;
@@ -318,7 +306,7 @@ $('signOut').onclick = async () => {
   await sync();
   if (Object.keys(pending.up).length || Object.keys(pending.del).length) { toast('Noch nicht alles gesichert – bitte später abmelden'); return; }
   await db.auth.signOut({ scope: 'local' });
-  quotes = []; cacheLocal(); resetForm(); render();
+  quotes = []; cacheLocal(); resetForm(); $('search').value = ''; $('panel').hidden = true; render();
 };
 
 function monkey() {
