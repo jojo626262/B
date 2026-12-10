@@ -1,0 +1,18 @@
+name: Supabase wach halten
+
+on:
+  schedule:
+    - cron: '17 6 * * *' # täglich, Uhrzeit in UTC
+  workflow_dispatch: # Knopf "Run workflow" zum Testen
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Datenbank anpingen
+        env:
+          URL: https://aaawxjcolgcdbfpzusvw.supabase.co/rest/v1/rpc/ping
+          KEY: sb_publishable_3DYKrnYL00zlOId85-PcRg_WquVbmbD # öffentlich, steht auch in index.html
+        run: curl --fail-with-body -sS -m 30 --retry 3 -X POST "$URL" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'
