@@ -83,6 +83,10 @@
   footer button { border-color: transparent; background: rgba(12,36,86,.5); color: var(--muted); font-size: 13px; }
   .panel { margin-top: 18px; background: var(--glass); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); border: 1.5px solid var(--edge); border-radius: 18px; padding: 16px; box-shadow: var(--glow); }
   .panel textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; min-height: 180px; margin: 8px 0; }
+  .auth { margin: 0 0 18px; }
+  .auth .actions { margin-top: 10px; }
+  #authIn.actions { margin-top: 0; }
+  #authIn[hidden] { display: none; }
   .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #eaf2ff; color: #0a1f4d; padding: 10px 20px; border-radius: 99px; font-size: 13.5px; font-weight: 700; opacity: 0; transition: opacity .2s; pointer-events: none; box-shadow: 0 0 20px rgba(150,190,255,.5); }
   .toast.show { opacity: 1; }
   .monkey { position: fixed; top: -8px; left: 0; z-index: 60; pointer-events: none; animation: monkeyCross 2.8s linear forwards; }
@@ -106,6 +110,24 @@
     <h1>Meine <em>Zitate</em></h1>
     <span class="count"><span id="count"></span> · <span id="sync">lädt …</span></span>
   </header>
+
+  <div id="auth" class="panel auth" hidden>
+    <div id="authOut">
+      <div class="hint">Anmelden, damit deine Zitate auf allen Geräten da sind.</div>
+      <div class="row">
+        <input id="email" type="email" autocomplete="username" placeholder="E-Mail">
+        <input id="password" type="password" autocomplete="current-password" placeholder="Passwort">
+      </div>
+      <div class="actions">
+        <button type="button" id="signUp">Konto erstellen</button>
+        <button type="button" id="signIn" class="primary">Anmelden</button>
+      </div>
+    </div>
+    <div id="authIn" class="actions" hidden>
+      <span class="hint" id="who"></span>
+      <button type="button" id="signOut">Abmelden</button>
+    </div>
+  </div>
 
   <form id="form" autocomplete="off">
     <textarea id="text" placeholder="Was hat dich beim Lesen erwischt?" required></textarea>
@@ -152,12 +174,18 @@
 </div>
 <div class="toast" id="toast"></div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
+const SUPABASE_URL = 'https://aaawxjcolgcdbfpzusvw.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_3DYKrnYL00zlOId85-PcRg_WquVbmbD'; // öffentlich, Schutz kommt von Row Level Security
+const PENDING = 'zitate.pending';
 const KEY = 'zitate.v1';
 const $ = id => document.getElementById(id);
 let quotes = loadLocal();
 let editId = null, favOnly = false;
-let col = null; // Datenbank-Sammlung (privat, geräteübergreifend)
+const db = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+let user = null;
+let pending = loadPending(); // lokale Änderungen, die noch nicht in der Datenbank sind
 
 function loadLocal() {
   try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; }
@@ -173,48 +201,130 @@ function toast(msg) {
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 const uid = () => 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+function loadPending() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PENDING));
+    if (p && p.up && p.del) return p;
+  } catch (e) {}
+  // Erster Start mit Datenbank: alle bisher nur lokal gespeicherten Zitate vormerken
+  const p = { up: {}, del: {} };
+  quotes.forEach(q => { p.up[q.id] = 'init'; });
+  try { localStorage.setItem(PENDING, JSON.stringify(p)); } catch (e) {}
+  return p;
+}
+function savePending() {
+  try { localStorage.setItem(PENDING, JSON.stringify(pending)); } catch (e) {}
+}
+
 // Schreiben: lokal sofort, Datenbank im Hintergrund
 function upsert(q) {
-  cacheLocal();
-  if (col) col.doc(q.id).set(q).catch(() => toast('Sync fehlgeschlagen'));
+  pending.up[q.id] = uid(); delete pending.del[q.id];
+  savePending(); cacheLocal(); sync();
 }
 function remove(id) {
-  cacheLocal();
-  if (col) col.doc(id).delete().catch(() => toast('Sync fehlgeschlagen'));
-}
-function rowsOf(snap) {
-  if (Array.isArray(snap)) return snap.map(d => (d && typeof d.data === 'function') ? d.data() : d);
-  const docs = snap && (snap.docs || (snap.forEach && (() => { const a = []; snap.forEach(d => a.push(d)); return a; })()));
-  return (docs || []).map(d => typeof d.data === 'function' ? d.data() : (d.data || d));
+  pending.del[id] = uid(); delete pending.up[id];
+  savePending(); cacheLocal(); sync();
 }
 function normalize(q) {
-  return { id: q.id, created: q.created || new Date().toISOString(), fav: !!q.fav, text: q.text || '',
+  const d = new Date(q.created || Date.now());
+  return { id: q.id, created: (isNaN(d) ? new Date() : d).toISOString(), fav: !!q.fav, text: q.text || '',
     book: q.book || '', author: q.author || '', page: q.page || '', note: q.note || '' };
 }
 
-async function initSync() {
-  let timer = setTimeout(() => setSync('nur auf diesem Gerät', false), 10000);
-  try {
-    if (typeof claude === 'undefined') { clearTimeout(timer); setSync('nur auf diesem Gerät', false); return; }
-    const db = await claude.use('db'), user = await claude.use('user');
-    if (!db || !user) { clearTimeout(timer); setSync('nur auf diesem Gerät', false); return; }
-    const id = await user.id();
-    col = db.collection('data/users/' + id);
-    let first = true;
-    col.onSnapshot(snap => {
-      clearTimeout(timer);
-      const remote = rowsOf(snap).filter(q => q && q.id && q.text).map(normalize);
-      if (first) {
-        first = false;
-        // Zitate, die nur lokal existieren (z. B. vor dem Sync angelegt), hochladen
-        const ids = new Set(remote.map(q => q.id));
-        quotes.filter(q => !ids.has(q.id)).forEach(q => { remote.push(q); col.doc(q.id).set(q).catch(() => {}); });
-      }
-      quotes = remote.sort((a, b) => b.created.localeCompare(a.created));
-      cacheLocal(); render(); setSync('geräteübergreifend gesichert', true);
-    }, () => { clearTimeout(timer); setSync('nur auf diesem Gerät', false); });
-  } catch (e) { clearTimeout(timer); setSync('nur auf diesem Gerät', false); }
+// Erledigtes streichen, aber nichts, was während der Übertragung erneut geändert wurde
+function settle(kind, sent) {
+  Object.keys(sent).forEach(id => { if (pending[kind][id] === sent[id]) delete pending[kind][id]; });
+  savePending();
 }
+
+let queue = Promise.resolve();
+function sync() { return (queue = queue.then(doSync)); }
+
+async function doSync() {
+  if (!db || !user) return;
+  const userId = user.id;
+  try {
+    const up = { ...pending.up };
+    const rows = quotes.filter(q => q.id in up).map(q => ({ ...normalize(q), user_id: userId }));
+    if (rows.length) {
+      const { error } = await db.from('quotes').upsert(rows);
+      if (error) throw error;
+    }
+    settle('up', up);
+    const del = { ...pending.del };
+    if (Object.keys(del).length) {
+      const { error } = await db.from('quotes').delete().in('id', Object.keys(del));
+      if (error) throw error;
+    }
+    settle('del', del);
+
+    const remote = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await db.from('quotes').select('*').order('id').range(from, from + 999);
+      if (error) throw error;
+      remote.push(...data);
+      if (data.length < 1000) break;
+    }
+    if (!user || user.id !== userId) return;
+
+    const local = new Map(quotes.map(q => [q.id, q]));
+    const merged = new Map(remote.filter(q => !(q.id in pending.del)).map(q => [q.id, normalize(q)]));
+    Object.keys(pending.up).forEach(id => { if (local.has(id)) merged.set(id, local.get(id)); });
+    quotes = [...merged.values()].sort((a, b) => b.created.localeCompare(a.created));
+    cacheLocal(); render(); setSync('geräteübergreifend gesichert', true);
+  } catch (e) {
+    console.error(e);
+    setSync('Sync fehlgeschlagen – lokal gespeichert', false);
+  }
+}
+
+function showAuth() {
+  $('auth').hidden = !db;
+  $('authOut').hidden = !!user;
+  $('authIn').hidden = !user;
+  $('who').textContent = user ? 'Angemeldet als ' + user.email : '';
+}
+
+function initSync() {
+  if (!db) { setSync('nur auf diesem Gerät', false); return; }
+  setSync('nur auf diesem Gerät', false);
+  showAuth();
+  db.auth.onAuthStateChange((event, session) => {
+    const before = user && user.id;
+    user = session ? session.user : null;
+    showAuth();
+    if (!user) setSync('nur auf diesem Gerät', false);
+    // setTimeout: im Callback selbst dürfen keine Supabase-Aufrufe laufen
+    else if (user.id !== before) setTimeout(sync, 0);
+  });
+  window.addEventListener('online', sync);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+}
+
+function credentials() {
+  const email = $('email').value.trim(), password = $('password').value;
+  if (!email || !password) { toast('E-Mail und Passwort eingeben'); return null; }
+  return { email, password };
+}
+$('signIn').onclick = async () => {
+  const c = credentials(); if (!c) return;
+  const { error } = await db.auth.signInWithPassword(c);
+  if (error) toast('Anmeldung fehlgeschlagen: ' + error.message);
+  else $('password').value = '';
+};
+$('signUp').onclick = async () => {
+  const c = credentials(); if (!c) return;
+  const { data, error } = await db.auth.signUp({ ...c, options: { emailRedirectTo: location.origin + location.pathname } });
+  if (error) toast('Registrierung fehlgeschlagen: ' + error.message);
+  else if (!data.session) toast('Bitte bestätige den Link in deiner E-Mail');
+};
+['email', 'password'].forEach(i => $(i).addEventListener('keydown', e => { if (e.key === 'Enter') $('signIn').click(); }));
+$('signOut').onclick = async () => {
+  await sync();
+  if (Object.keys(pending.up).length || Object.keys(pending.del).length) { toast('Noch nicht alles gesichert – bitte später abmelden'); return; }
+  await db.auth.signOut({ scope: 'local' });
+  quotes = []; cacheLocal(); resetForm(); render();
+};
 
 function monkey() {
   if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -232,8 +342,9 @@ $('form').addEventListener('submit', e => {
     page: $('page').value.trim(), note: $('note').value.trim()
   };
   if (!data.text) return;
-  if (editId) {
-    const q = quotes.find(q => q.id === editId);
+  const existing = editId && quotes.find(q => q.id === editId);
+  if (existing) {
+    const q = existing;
     Object.assign(q, data); upsert(q);
     toast('Zitat aktualisiert');
   } else {
